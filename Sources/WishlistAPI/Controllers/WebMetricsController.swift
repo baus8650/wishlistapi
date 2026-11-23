@@ -20,8 +20,10 @@ struct WebMetricsController {
         let createdAt: Date?
         let birthdayMonth: Int?
         let birthdayDay: Int?
+        let birthdayYear: Int?
         let listItemCount: Int
         let lastAppVersion: String?
+        let lastAppBuild: String?
     }
     struct AccountActivity: Content {
         let userID: UUID
@@ -134,8 +136,8 @@ struct WebMetricsController {
                 emailVerified: $0.emailVerifiedAt != nil, onboardingVersion: $0.onboardingVersion,
                 isPro: $0.hasLifetimePro, hasActiveProPurchase: buyers.contains(id),
                 suspicious: looksGenerated, createdAt: $0.createdAt,
-                birthdayMonth: $0.birthdayMonth, birthdayDay: $0.birthdayDay,
-                listItemCount: countsByOwner[id, default: 0], lastAppVersion: $0.lastAppVersion
+                birthdayMonth: $0.birthdayMonth, birthdayDay: $0.birthdayDay, birthdayYear: $0.birthdayYear,
+                listItemCount: countsByOwner[id, default: 0], lastAppVersion: $0.lastAppVersion, lastAppBuild: $0.lastAppBuild
             )
         }
     }

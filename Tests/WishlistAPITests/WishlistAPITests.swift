@@ -93,6 +93,14 @@ struct WishlistAPITests {
             }
 
             let memberAuthorization = try await authorization(for: member)
+            let legacyLists = try await app.testing().sendRequest(.GET, "v1/wishlists", headers: [
+                "Authorization": memberAuthorization,
+                "User-Agent": "Hushful%20Mac/2 CFNetwork/1568.200.51 Darwin/24.1.0"
+            ])
+            #expect(legacyLists.status == .ok)
+            let legacyAccount = try #require(try await User.find(member.requireID(), on: app.db))
+            #expect(legacyAccount.lastAppBuild == "2")
+            #expect(legacyAccount.lastAppVersion == nil)
             let lists = try await app.testing().sendRequest(.GET, "v1/wishlists", headers: [
                 "Authorization": memberAuthorization, "X-Hushful-App-Version": "1.7.2"
             ])
@@ -112,14 +120,16 @@ struct WishlistAPITests {
             #expect(directory.status == .ok)
             let accounts = try directory.content.decode([WebMetricsController.AccountDirectoryEntry].self)
             let entry = try #require(accounts.first { $0.id == member.id })
-            #expect(entry.birthdayMonth == 2 && entry.birthdayDay == 29)
+            #expect(entry.birthdayYear == 2000 && entry.birthdayMonth == 2 && entry.birthdayDay == 29)
             #expect(entry.lastAppVersion == "1.7.2")
+            #expect(entry.lastAppBuild == "2")
             #expect(entry.listItemCount == 1)
             #expect(entry.hasActiveProPurchase)
             #expect(accounts.first { $0.id == playBuyer.id }?.hasActiveProPurchase == true)
             #expect(accounts.first { $0.id == admin.id }?.hasActiveProPurchase == false)
             #expect(accounts.first { $0.id == admin.id }?.listItemCount == 0)
-            #expect(!directory.body.string.contains("birthdayYear"))
+            #expect(!me.body.string.contains("birthdayYear"))
+            #expect(accounts.first { $0.id == playBuyer.id }?.birthdayYear == nil)
             try await member.delete(on: app.db)
             try await playBuyer.delete(on: app.db)
             try await admin.delete(on: app.db)

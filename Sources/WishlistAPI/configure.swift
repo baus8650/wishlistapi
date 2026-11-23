@@ -190,6 +190,7 @@ public func configure(_ app: Application) async throws {
     app.migrations.add(AddAnnouncementPushBody())
     app.migrations.add(AddAnnouncementReadState())
     app.migrations.add(AddLastAppVersion())
+    app.migrations.add(AddLastAppBuild())
     AnnouncementService.schedule(on: app)
 
     // MARK: Routes

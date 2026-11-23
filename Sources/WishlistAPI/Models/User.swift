@@ -58,8 +58,8 @@ final class User: Model {
     @Field(key: "show_age_restricted_lists")
     var showAgeRestrictedLists: Bool
 
-    /// Birthdays are private by default. The year is used only on the server to
-    /// derive the account's age band and is never returned for another user.
+    /// Birthdays are private by default. The year is used to derive the age band
+    /// and can be viewed by the account owner and administrators.
     @OptionalField(key: "birthday_month")
     var birthdayMonth: Int?
 
@@ -77,6 +77,9 @@ final class User: Model {
 
     @OptionalField(key: "last_app_version")
     var lastAppVersion: String?
+
+    @OptionalField(key: "last_app_build")
+    var lastAppBuild: String?
 
     @OptionalField(key: "avatar_data")
     var avatarData: Data?
