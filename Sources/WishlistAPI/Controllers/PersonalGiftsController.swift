@@ -67,9 +67,11 @@ struct PersonalGiftsController: RouteCollection {
             .filter(\.$item.$id ~~ states.map(\.$item.id)).all()
         let linked = Set(links.map { "\($0.$wishlist.id):\($0.$item.id)" })
         let byViewer = Dictionary(uniqueKeysWithValues: viewers.compactMap { viewer in viewer.id.map { ($0, viewer) } })
-        // Only the creator's recipient labels are available in this private feed.
+        // Load current labels for owned lists and group planning lists. Check collaborator access before returning them.
         let tags = try await WishlistGiftRecipients.query(on: req.db)
-            .filter(\.$wishlist.$id ~~ viewers.filter { $0.wishlist.$owner.id == userID }.map(\.$wishlist.id)).all()
+            .filter(\.$wishlist.$id ~~ viewers.filter {
+                $0.wishlist.$owner.id == userID || $0.wishlist.collaborationMode == "gift_planning"
+            }.map(\.$wishlist.id)).all()
         let tagsByList = Dictionary(uniqueKeysWithValues: tags.map { ($0.$wishlist.id, $0.recipients) })
         var eligibility: [UUID: (canEdit: Bool, recipients: [GiftRecipient])] = [:]
         for viewer in viewers {
@@ -82,7 +84,11 @@ struct PersonalGiftsController: RouteCollection {
             let forOthers = try await WishlistPermissionService.giftsAreForOthers(wishlist: list, on: req.db)
             if canEdit && !forOthers { continue }
             // A shared planning-list owner is not necessarily the gift recipient.
-            let people = tagsByList[try list.requireID()] ?? (forOthers ? [] : [.init(userID: owner.id, name: ActivityService.actorName(for: owner, fallback: "Wishlist recipient"))])
+            let canSeeLabels = list.$owner.id == userID || (canEdit && list.collaborationMode == "gift_planning")
+            let labels = canSeeLabels ? tagsByList[try list.requireID()] : nil
+            let people = labels ?? (forOthers ? [] : [
+                .init(userID: owner.id, name: ActivityService.actorName(for: owner, fallback: "Wishlist recipient"))
+            ])
             eligibility[try viewer.requireID()] = (canEdit, people)
         }
         var claims: [Claim] = []

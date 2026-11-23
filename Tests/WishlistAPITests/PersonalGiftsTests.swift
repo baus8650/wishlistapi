@@ -92,6 +92,28 @@ struct PersonalGiftsTests {
             #expect(!shared.canEditList)
             #expect(feed.claims.first { $0.itemID == second.id }?.recipients.map(\.name) == ["Grandma"])
 
+            // An existing group claim picks up the owner's current labels.
+            let collaborator = WishlistCollaborator(wishlistID: try ownList.requireID(), userID: try other.requireID())
+            try await collaborator.save(on: app.db)
+            let planningViewer = WishlistViewer(wishlistId: try ownList.requireID(), userId: try other.requireID())
+            try await planningViewer.save(on: app.db)
+            let groupClaim = ItemViewerState(itemId: try second.requireID(), viewerId: try planningViewer.requireID(),
+                purchased: true, purchasedQuantity: 1)
+            try await groupClaim.save(on: app.db)
+            let labels = try #require(try await WishlistGiftRecipients.query(on: app.db)
+                .filter(\.$wishlist.$id == ownList.requireID()).first())
+            labels.recipients = [.init(userID: nil, name: "Grandpa")]
+            try await labels.save(on: app.db)
+
+            req.auth.login(other)
+            let planningFeed = try await controller.index(req: req)
+            #expect(planningFeed.claims.first { $0.id == groupClaim.id }?.recipients.map(\.name) == ["Grandpa"])
+            try await collaborator.delete(on: app.db)
+            let formerCollaboratorFeed = try await controller.index(req: req)
+            #expect(formerCollaboratorFeed.claims.first { $0.id == groupClaim.id }?.recipients.isEmpty == true)
+            try await groupClaim.delete(on: app.db)
+            req.auth.login(buyer)
+
             let date = Date(timeIntervalSince1970: 1_700_000_000)
             try req.content.encode(PersonalGiftsController.SaveRequest(title: "Scarf", recipients: [
                 .init(userID: recipient.requireID(), name: "Recipient"), .init(userID: nil, name: "Grandma")

@@ -1,4 +1,5 @@
 import Fluent
+import SQLKit
 import Vapor
 
 struct WebMetricsController {
@@ -14,8 +15,13 @@ struct WebMetricsController {
         let emailVerified: Bool
         let onboardingVersion: Int?
         let isPro: Bool
+        let hasActiveProPurchase: Bool
         let suspicious: Bool
         let createdAt: Date?
+        let birthdayMonth: Int?
+        let birthdayDay: Int?
+        let listItemCount: Int
+        let lastAppVersion: String?
     }
     struct AccountActivity: Content {
         let userID: UUID
@@ -89,13 +95,48 @@ struct WebMetricsController {
             .sort(\.$createdAt, .descending)
             .limit(limit)
             .all()
+        guard !accounts.isEmpty else { return [] }
+        guard let sql = req.db as? any SQLDatabase else {
+            throw Abort(.internalServerError, reason: "Account directory requires a SQL database.")
+        }
+        struct ItemCount: Decodable {
+            let ownerID: UUID
+            let count: Int
+        }
+        let accountIDs = try accounts.map { try $0.requireID() }
+        let counts = try await sql.raw("""
+            SELECT lists.owner_user_id AS "ownerID", COUNT(DISTINCT memberships.item_id) AS count
+            FROM wishlists AS lists
+            JOIN wishlist_item_memberships AS memberships ON memberships.wishlist_id = lists.id
+            WHERE lists.owner_user_id = ANY(\(bind: accountIDs))
+            GROUP BY lists.owner_user_id
+            """).all(decoding: ItemCount.self)
+        let countsByOwner = Dictionary(uniqueKeysWithValues: counts.map { ($0.ownerID, $0.count) })
+        let appleBuyers = try await AppleProPurchase.query(on: req.db)
+            .filter(\.$user.$id ~~ accountIDs)
+            .filter(\.$active == true)
+            .filter(\.$storeEnvironment == "Production")
+            .unique().all(\.$user.$id)
+        let googleBuyers = try await GooglePlayProPurchase.query(on: req.db)
+            .filter(\.$user.$id ~~ accountIDs)
+            .filter(\.$active == true)
+            .unique().all(\.$user.$id)
+        let buyers = Set(appleBuyers).union(googleBuyers)
         return try accounts.map {
             let localPart = $0.email.split(separator: "@", maxSplits: 1).first.map(String.init) ?? ""
             let normalizedName = ($0.displayName ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
             let looksGenerated = !normalizedName.isEmpty
                 && localPart.lowercased().hasPrefix(normalizedName)
                 && localPart.dropFirst(normalizedName.count).contains(where: { $0.isNumber })
-            return .init(id: try $0.requireID(), displayName: $0.displayName, email: $0.email, username: $0.username, emailVerified: $0.emailVerifiedAt != nil, onboardingVersion: $0.onboardingVersion, isPro: $0.hasLifetimePro, suspicious: looksGenerated, createdAt: $0.createdAt)
+            let id = try $0.requireID()
+            return .init(
+                id: id, displayName: $0.displayName, email: $0.email, username: $0.username,
+                emailVerified: $0.emailVerifiedAt != nil, onboardingVersion: $0.onboardingVersion,
+                isPro: $0.hasLifetimePro, hasActiveProPurchase: buyers.contains(id),
+                suspicious: looksGenerated, createdAt: $0.createdAt,
+                birthdayMonth: $0.birthdayMonth, birthdayDay: $0.birthdayDay,
+                listItemCount: countsByOwner[id, default: 0], lastAppVersion: $0.lastAppVersion
+            )
         }
     }
 

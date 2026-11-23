@@ -84,6 +84,24 @@ struct SharedListNoteAndActivityTests {
             #expect(comments.count == 2)
             #expect(comments.contains { $0.itemID == itemID })
             #expect(comments.contains { $0.itemID == nil && $0.$actor.id == nil })
+            // The owner receives both comment types without needing a viewer record.
+            wishlist.collaborationMode = "gift_planning"
+            try await wishlist.save(on: app.db)
+            await CommentNotificationService.notify(wishlist: wishlist, actorID: try recipient.requireID(),
+                itemID: itemID, text: "Item planning comment", req: req)
+            await CommentNotificationService.notify(wishlist: wishlist, actorID: try recipient.requireID(),
+                text: "Wishlist discussion comment", req: req)
+            let ownerComments = try await ActivityNotification.query(on: app.db)
+                .filter(\.$user.$id == owner.requireID()).filter(\.$kind == "wishlist_comment").all()
+            #expect(ownerComments.count == 2)
+            #expect(ownerComments.contains { $0.itemID == itemID })
+            #expect(ownerComments.contains { $0.itemID == nil })
+            let ownerViewer = WishlistViewer(wishlistId: try wishlist.requireID(), userId: try owner.requireID())
+            ownerViewer.notificationsEnabled = false
+            try await ownerViewer.save(on: app.db)
+            let mutedOwnerTargets = try await CommentNotificationService.recipientIDs(
+                wishlist: wishlist, actorID: recipient.requireID(), on: app.db)
+            #expect(mutedOwnerTargets.isEmpty)
             owner.role = "admin"
             try await owner.save(on: app.db)
             await AccountRegistrationNotificationService.notify(user: recipient, req: req)

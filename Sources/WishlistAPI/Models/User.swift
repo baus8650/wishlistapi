@@ -75,6 +75,9 @@ final class User: Model {
     @Field(key: "birthday_setup_completed")
     var birthdaySetupCompleted: Bool
 
+    @OptionalField(key: "last_app_version")
+    var lastAppVersion: String?
+
     @OptionalField(key: "avatar_data")
     var avatarData: Data?
 

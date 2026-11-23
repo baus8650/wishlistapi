@@ -68,6 +68,7 @@ func routes(_ app: Application) throws {
     let protected = v1
         .grouped(UserTokenAuthenticator())
         .grouped(User.guardMiddleware())
+        .grouped(LastAppVersionMiddleware())
 
     protected.get("me") { req async throws -> User.Public in
         let user = try req.auth.require(User.self)

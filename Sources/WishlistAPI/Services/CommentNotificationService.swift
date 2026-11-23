@@ -16,6 +16,17 @@ enum CommentNotificationService {
             }
             recipients.insert(userID)
         }
+        // Owners can participate in planning comments only when the gifts are for others.
+        let ownerID = wishlist.$owner.id
+        if actorID != ownerID,
+           !wishlist.matureContentEnabled || owner.derivedAgeBand == "adult",
+           !viewers.contains(where: { $0.$user.id == ownerID && !$0.notificationsEnabled }),
+           try await WishlistPermissionService.giftsAreForOthers(wishlist: wishlist, on: db) {
+            if let actorID, try await ProfileAccessService.isBlocked(ownerID, actorID, on: db) {
+                return recipients
+            }
+            recipients.insert(ownerID)
+        }
         return recipients
     }
 
