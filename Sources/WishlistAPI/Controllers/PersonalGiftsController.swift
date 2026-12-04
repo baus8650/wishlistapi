@@ -43,11 +43,13 @@ struct PersonalGiftsController: RouteCollection {
         let hasPriceSnapshot: Bool
         let canEditList: Bool
         let recipients: [GiftRecipient]
+        let removedFromList: Bool
     }
     struct Index: Content { let claims: [Claim]; let purchases: [Purchase] }
 
     func boot(routes: any RoutesBuilder) throws {
         let gifts = routes.grouped("my-gifts")
+        try gifts.grouped("budgets").register(collection: GiftBudgetController())
         gifts.get(use: index)
         gifts.put("claims", ":claimID", "price", use: updateClaimPrice)
         gifts.post(use: create)
@@ -93,9 +95,9 @@ struct PersonalGiftsController: RouteCollection {
         }
         var claims: [Claim] = []
         for state in states {
-            guard let viewer = byViewer[state.$viewer.id], let access = eligibility[state.$viewer.id],
-                  linked.contains("\(viewer.$wishlist.id):\(state.$item.id)") else { continue }
+            guard let viewer = byViewer[state.$viewer.id], let access = eligibility[state.$viewer.id] else { continue }
             let list = viewer.wishlist
+            let removedFromList = !linked.contains("\(viewer.$wishlist.id):\(state.$item.id)")
             let snapshot = state.claimPrice
             let price: Double?
             let currency: String?
@@ -113,7 +115,8 @@ struct PersonalGiftsController: RouteCollection {
                 wishlistID: try list.requireID(), wishlistTitle: list.title, viewerID: try viewer.requireID(),
                 lastUpdatedAt: state.updatedAt ?? state.createdAt, claimedAt: snapshot?.claimedAt,
                 savedUnitPrice: snapshot?.unitPrice, paidUnitPrice: snapshot?.paidUnitPrice,
-                hasPriceSnapshot: snapshot != nil, canEditList: access.canEdit, recipients: access.recipients
+                hasPriceSnapshot: snapshot != nil, canEditList: access.canEdit, recipients: access.recipients,
+                removedFromList: removedFromList
             )
             claims.append(claim)
         }
