@@ -58,7 +58,7 @@ struct GiftBudgetController: RouteCollection {
     private func save(_ budget: GiftBudget, req: Request) async throws -> Budget {
         var details = try req.content.decode(GiftBudget.Details.self)
         details.title = details.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !details.title.isEmpty, details.title.count <= 120 else {
+        guard details.title.count <= 120 else {
             throw Abort(.badRequest, reason: "Enter a budget name of up to 120 characters.")
         }
         guard details.amount.isFinite, details.amount > 0, details.amount <= 1_000_000_000 else {
@@ -72,11 +72,16 @@ struct GiftBudgetController: RouteCollection {
         }
         details.currencyCode = currency
         if let key = details.recipientKey {
-            guard !key.isEmpty, key.count <= 256, let name = details.recipientName,
+            guard !key.isEmpty, key.count <= 256,
+                  let name = details.recipientName?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !name.isEmpty, name.count <= 200 else {
                 throw Abort(.badRequest, reason: "Choose a valid budget recipient.")
             }
+            details.recipientName = name
         } else {
+            guard !details.title.isEmpty else {
+                throw Abort(.badRequest, reason: "Enter a budget name or choose a recipient.")
+            }
             details.recipientName = nil
         }
         budget.details = details
