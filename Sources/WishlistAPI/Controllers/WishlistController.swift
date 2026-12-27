@@ -104,28 +104,36 @@ struct WishlistController: RouteCollection {
         routes.delete(":wishlistID", use: delete)
     }
 
-    // GET /wishlists
-    func index(req: Request) async throws -> [Summary] {
-        let user = try req.auth.require(User.self)
+    // The reorder payload must contain exactly the lists returned by the index.
+    private func orderableLists(for user: User, on db: any Database) async throws -> [Wishlist] {
         let userId = try user.requireID()
-
-        let collaboratorIDs = try await WishlistCollaborator.query(on: req.db)
+        let collaboratorIDs = try await WishlistCollaborator.query(on: db)
             .filter(\.$user.$id == userId).all().map(\.$wishlist.id)
-        let ownedIDs = try await Wishlist.query(on: req.db)
+        let ownedIDs = try await Wishlist.query(on: db)
             .filter(\.$owner.$id == userId).all().compactMap(\.id)
         let visibleIDs = Array(Set(ownedIDs + collaboratorIDs))
-        let collaborativeIDs = Set(try await WishlistCollaborator.query(on: req.db)
-            .filter(\.$wishlist.$id ~~ visibleIDs).all().map(\.$wishlist.id))
-        let recipientRecords = try await WishlistGiftRecipients.query(on: req.db)
-            .filter(\.$wishlist.$id ~~ ownedIDs).all()
-        let recipientsByList = Dictionary(uniqueKeysWithValues: recipientRecords.map { ($0.$wishlist.id, $0.recipients) })
-        return try await Wishlist.query(on: req.db)
+        return try await Wishlist.query(on: db)
             .filter(\.$id ~~ visibleIDs)
             .filter(\.$swapID == nil)
             .sort(\.$position, .ascending)
             .sort(\.$createdAt, .descending)
             .all()
             .filter { !$0.matureContentEnabled || user.derivedAgeBand == "adult" }
+    }
+
+    // GET /wishlists
+    func index(req: Request) async throws -> [Summary] {
+        let user = try req.auth.require(User.self)
+        let userId = try user.requireID()
+        let lists = try await orderableLists(for: user, on: req.db)
+        let visibleIDs = lists.compactMap(\.id)
+        let ownedIDs = lists.filter { $0.$owner.id == userId }.compactMap(\.id)
+        let collaborativeIDs = Set(try await WishlistCollaborator.query(on: req.db)
+            .filter(\.$wishlist.$id ~~ visibleIDs).all().map(\.$wishlist.id))
+        let recipientRecords = try await WishlistGiftRecipients.query(on: req.db)
+            .filter(\.$wishlist.$id ~~ ownedIDs).all()
+        let recipientsByList = Dictionary(uniqueKeysWithValues: recipientRecords.map { ($0.$wishlist.id, $0.recipients) })
+        return try lists
             .map { list in
                 var result = try summary(list, for: userId, isCollaborative: collaborativeIDs.contains(try list.requireID()))
                 result.giftRecipients = recipientsByList[try list.requireID()]
@@ -189,11 +197,9 @@ struct WishlistController: RouteCollection {
     }
 
     func reorder(req: Request) async throws -> HTTPStatus {
-        let userID = try req.auth.require(User.self).requireID()
+        let user = try req.auth.require(User.self)
         let body = try req.content.decode(ReorderRequest.self)
-        let collaboratorIDs = try await WishlistCollaborator.query(on: req.db).filter(\.$user.$id == userID).all().map(\.$wishlist.id)
-        let ownedIDs = try await Wishlist.query(on: req.db).filter(\.$owner.$id == userID).all().compactMap(\.id)
-        let wishlists = try await Wishlist.query(on: req.db).filter(\.$id ~~ Array(Set(ownedIDs + collaboratorIDs))).all()
+        let wishlists = try await orderableLists(for: user, on: req.db)
         let existingIDs = Set(try wishlists.map { try $0.requireID() })
         guard body.ids.count == existingIDs.count, Set(body.ids) == existingIDs else {
             throw Abort(.badRequest, reason: "The order must include each wishlist exactly once.")

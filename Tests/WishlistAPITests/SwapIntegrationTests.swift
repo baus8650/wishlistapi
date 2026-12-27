@@ -269,6 +269,19 @@ struct SwapIntegrationTests {
             #expect(second.wishes.first?.title == "Old wish")
             #expect(second.wishes.first?.note == "Keep this")
             #expect(try await Wishlist.query(on: app.db).filter(\.$swapID == swap.requireID()).count() == 1)
+            let lists = WishlistController()
+            let visible = try await lists.index(req: req).map(\.id)
+            #expect(visible.count == 2)
+            let reversed = Array(visible.reversed())
+            try req.content.encode(WishlistController.ReorderRequest(ids: reversed))
+            #expect(try await lists.reorder(req: req) == .noContent)
+            #expect(try await lists.index(req: req).map(\.id) == reversed)
+            let hiddenID = try #require(first.wishlist?.id)
+            for invalid in [visible + [hiddenID], [hiddenID], [hiddenID, hiddenID], Array(visible.dropLast())] {
+                try req.content.encode(WishlistController.ReorderRequest(ids: invalid))
+                do { _ = try await lists.reorder(req: req); Issue.record("Invalid wishlist order accepted") }
+                catch let error as Abort { #expect(error.status == .badRequest) }
+            }
             try await ProAccessService.requireListCapacity(user, on: app.db)
             for list in try await Wishlist.query(on: app.db).filter(\.$owner.$id == user.requireID()).all() {
                 if list.id == first.wishlist?.id { #expect(list.swapID == swap.id) }
