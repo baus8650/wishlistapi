@@ -33,10 +33,16 @@ struct WebMetricsController {
         let sentFriendRequests: [FriendRequest]
         let receivedFriendRequests: [FriendRequest]
     }
+    struct ActivityItem: Content {
+        let id: UUID
+        let title: String
+        let quantity: Int
+    }
     struct CreatedWishlist: Content {
         let id: UUID
         let title: String
         let itemCount: Int
+        let items: [ActivityItem]
         let archived: Bool
         let createdAt: Date?
     }
@@ -143,7 +149,7 @@ struct WebMetricsController {
     }
 
     /// Admin-only current activity for an account under review. This exposes
-    /// relationships and list metadata, not any wishlist item content.
+    /// relationships, list metadata, item titles and requested quantities.
     func accountActivity(req: Request) async throws -> AccountActivity {
         let admin = try AdminAccessService.require(req)
         guard let accountID = req.parameters.get("accountID", as: UUID.self),
@@ -167,8 +173,12 @@ struct WebMetricsController {
         let wishlistIDs = try wishlists.map { try $0.requireID() }
         let memberships = wishlistIDs.isEmpty ? [] : try await WishlistItemMembership.query(on: req.db)
             .filter(\.$wishlist.$id ~~ wishlistIDs)
+            .sort(\.$position, .ascending)
+            .with(\.$item)
             .all()
-        let itemCounts = Dictionary(grouping: memberships, by: { $0.$wishlist.id }).mapValues { $0.count }
+        let itemsByList = Dictionary(grouping: memberships, by: { $0.$wishlist.id }).mapValues {
+            $0.map { ActivityItem(id: $0.$item.id, title: $0.item.title, quantity: $0.item.quantity) }
+        }
 
         let sent = try await Friendship.query(on: req.db)
             .filter(\.$requester.$id == accountID)
@@ -187,8 +197,11 @@ struct WebMetricsController {
             userID: accountID,
             email: account.email,
             emailVerified: account.emailVerifiedAt != nil,
-            createdWishlists: wishlists.map {
-                try .init(id: $0.requireID(), title: $0.title, itemCount: itemCounts[try $0.requireID(), default: 0], archived: $0.isArchived, createdAt: $0.createdAt)
+            createdWishlists: wishlists.map { list in
+                let id = try list.requireID()
+                let items = itemsByList[id, default: []]
+                return CreatedWishlist(id: id, title: list.title, itemCount: items.count, items: items,
+                                       archived: list.isArchived, createdAt: list.createdAt)
             },
             sentFriendRequests: try sent.map { relationship in
                 try friendRequest(relationship, otherUser: relationship.recipient)
