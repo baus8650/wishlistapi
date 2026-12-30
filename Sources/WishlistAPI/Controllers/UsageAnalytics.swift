@@ -3,6 +3,20 @@ import Fluent
 import Crypto
 import SQLKit
 
+let usageFunnelKinds: [String] = [
+    "wishlist_created", "item_added", "share_link_created", "share_sheet_requested",
+    "shared_list_view", "signup_cta_clicked", "pro_viewed", "purchase_started", "purchase_completed",
+    "retention_cohort_started", "retention_day_7", "retention_day_30"
+]
+
+let usageFunnelLabels: [String: String] = [
+    "wishlist_created": "Wishlists created", "item_added": "Wishes added",
+    "share_link_created": "Guest links created", "share_sheet_requested": "Share sheets requested",
+    "shared_list_view": "Guest list views", "signup_cta_clicked": "Guest signup clicks",
+    "pro_viewed": "Pro screens viewed", "purchase_started": "Purchases started",
+    "purchase_completed": "Verified purchases"
+]
+
 let usagePaths: Set<String> = ["/", "/features", "/privacy", "/terms", "/support", "/legal", "/account-deletion", "/community-safety", "/press", "/login", "/share", "/reset-password", "/verify-email", "/app", "/app/home", "/app/wishlist", "/app/shared-list", "home", "shared", "people", "activity", "settings"]
 
 final class UsageEvent: Model, @unchecked Sendable {
@@ -46,9 +60,27 @@ struct UsageVisit: Content {
     let id: UUID; let date: Date; let source: String; let kind: String; let path: String; let consented: Bool
     let country: String?; let region: String?; let city: String?; let device: String?; let browser: String?; let os: String?; let version: String?; let language: String?; let timezone: String?; let referrer: String?; let campaign: String?
 }
+struct UsageRetention: Content {
+    let day: Int
+    let eligible: Int
+    let returned: Int
+}
+/// Aggregate exact-day returns for cohorts whose start and milestone are in the report.
+func usageRetention(starts: [Date], returns: [Date], day: Int, today: Date, calendar: Calendar) -> UsageRetention {
+    let eligible = starts.compactMap { start -> Date? in
+        guard let milestone = calendar.date(byAdding: .day, value: day, to: calendar.startOfDay(for: start)),
+              milestone <= calendar.startOfDay(for: today) else { return nil }
+        return milestone
+    }
+    let expectedDays = Set(eligible)
+    let returned = returns.filter { expectedDays.contains(calendar.startOfDay(for: $0)) }.count
+    return .init(day: day, eligible: eligible.count, returned: returned)
+}
 struct UsageLocationDiagnostics: Content { let databaseAvailable: Bool; let trustedProxyEnabled: Bool; let eventsWithCity: Int }
 struct UsageDashboard: Content {
     let locationDiagnostics: UsageLocationDiagnostics
+    let funnel: [UsageDimension]
+    let retention: [UsageRetention]
     let days: Int; let pageViews: Int; let appOpens: Int; let appStoreClicks: Int; let consentedSessions: Int; let detailedEvents: Int; let newAccounts: Int; let recordedUpdates: Int
     let daily: [UsageDay]; let countries: [UsageDimension]; let cities: [UsageDimension]; let devices: [UsageDimension]; let browsers: [UsageDimension]; let operatingSystems: [UsageDimension]; let referrers: [UsageDimension]; let pages: [UsageDimension]; let campaigns: [UsageDimension]; let timezones: [UsageDimension]; let recent: [UsageVisit]
 }
@@ -105,7 +137,8 @@ func usageAnalyticsRoutes(_ app: Application) throws {
         // Authenticate only to exclude administrators; no account identifier is stored in events.
         if usageEventIsExcluded(for: req) { return .noContent }
         let input = try req.content.decode(UsageEventRequest.self)
-        guard ["web","ios","android"].contains(input.source), ["page_view","app_open","app_store_click"].contains(input.kind), usagePaths.contains(input.path) else { throw Abort(.badRequest) }
+        guard ["web","ios","android"].contains(input.source), (["page_view","app_open","app_store_click"] + usageFunnelKinds).contains(input.kind), usagePaths.contains(input.path) else { throw Abort(.badRequest) }
+        if usageFunnelKinds.contains(input.kind) && (!input.consented || req.headers.first(name:"DNT") == "1" || req.headers.first(name:"Sec-GPC") == "1") { return .noContent }
         let agent = req.headers.first(name:.userAgent)?.lowercased() ?? ""
         if ["bot","crawler","spider","headless"].contains(where:agent.contains) { return .noContent }
         let peer = req.remoteAddress?.ipAddress ?? "unknown"
@@ -113,6 +146,8 @@ func usageAnalyticsRoutes(_ app: Application) throws {
         let ip = usageIPAddress(headers: req.headers, peer: peer, trustProxy: Environment.get("ANALYTICS_TRUST_PROXY") == "true")
         guard await UsageIngress.shared.allowed(ip), await UsageIngress.shared.allowed("peer:" + (req.remoteAddress?.ipAddress ?? "unknown"), limit: 600) else { throw Abort(.tooManyRequests) }
         let existing = try await UsageEvent.find(input.id, on: req.db)
+        // Consent updates may reuse a page-view ID. Funnel events are immutable.
+        if let existing, usageFunnelKinds.contains(existing.kind) || usageFunnelKinds.contains(input.kind) { return .noContent }
         let event = makeUsageEvent(input, headers: req.headers, ip: ip, existing: existing)
         if input.source == "ios" && !event.consented { return .noContent }
         try await event.save(on:req.db)
@@ -139,7 +174,15 @@ func usageAnalyticsRoutes(_ app: Application) throws {
             let day = formatter.string(from:calendar.date(byAdding:.day,value:offset,to:cutoff)!), rows = eventDays[day] ?? []
             return UsageDay(date:day,pageViews:rows.filter { $0.kind == "page_view" }.count,appOpens:rows.filter { $0.kind == "app_open" }.count,appStoreClicks:rows.filter { $0.kind == "app_store_click" }.count,newAccounts:userDays[day]?.count ?? 0,recordedUpdates:updateDays[day]?.count ?? 0)
         }
-        return UsageDashboard(locationDiagnostics: .init(databaseAvailable: OfflineLocationLookup.shared.isAvailable, trustedProxyEnabled: Environment.get("ANALYTICS_TRUST_PROXY") == "true", eventsWithCity: detailed.filter { $0.city != nil }.count), days:days,pageViews:events.filter { $0.kind == "page_view" }.count,appOpens:events.filter { $0.kind == "app_open" }.count,appStoreClicks:events.filter { $0.kind == "app_store_click" }.count,consentedSessions:Set(detailed.compactMap(\.sessionID)).count,detailedEvents:detailed.count,newAccounts:users.count,recordedUpdates:updates.count,daily:daily,countries:dimensions(detailed.map(\.country)),cities:dimensions(detailed.map { event in event.city.map { city in [city,event.region,event.country].compactMap { $0 }.joined(separator:", ") } }),devices:dimensions(detailed.map(\.device)),browsers:dimensions(detailed.map(\.browser)),operatingSystems:dimensions(detailed.map(\.os)),referrers:dimensions(detailed.map(\.referrer)),pages:dimensions(events.map { $0.path }),campaigns:dimensions(detailed.map(\.campaign)),timezones:dimensions(detailed.map(\.timezone)),recent:try events.prefix(100).map { e in UsageVisit(id:try e.requireID(),date:e.createdAt ?? Date(),source:e.source,kind:e.kind,path:e.path,consented:e.consented,country:e.country,region:e.region,city:e.city,device:e.device,browser:e.browser,os:e.os,version:e.version,language:e.language,timezone:e.timezone,referrer:e.referrer,campaign:e.campaign) })
+        let funnel = usageFunnelKinds.filter { !$0.hasPrefix("retention_") }.map { kind in UsageDimension(name: usageFunnelLabels[kind] ?? kind, count: detailed.filter { $0.kind == kind }.count) }
+        // Compare only cohorts whose milestone falls within the selected UTC period.
+        let starts = detailed.filter { $0.source == "ios" && $0.kind == "retention_cohort_started" }
+        let retention = [7, 30].map { day in
+            usageRetention(starts: starts.compactMap(\.createdAt),
+                           returns: detailed.filter { $0.source == "ios" && $0.kind == "retention_day_\(day)" }.compactMap(\.createdAt),
+                           day: day, today: today, calendar: calendar)
+        }
+        return UsageDashboard(locationDiagnostics: .init(databaseAvailable: OfflineLocationLookup.shared.isAvailable, trustedProxyEnabled: Environment.get("ANALYTICS_TRUST_PROXY") == "true", eventsWithCity: detailed.filter { $0.city != nil }.count), funnel: funnel, retention: retention, days:days,pageViews:events.filter { $0.kind == "page_view" }.count,appOpens:events.filter { $0.kind == "app_open" }.count,appStoreClicks:events.filter { $0.kind == "app_store_click" }.count,consentedSessions:Set(detailed.filter { !usageFunnelKinds.contains($0.kind) }.compactMap(\.sessionID)).count,detailedEvents:detailed.count,newAccounts:users.count,recordedUpdates:updates.count,daily:daily,countries:dimensions(detailed.map(\.country)),cities:dimensions(detailed.map { event in event.city.map { city in [city,event.region,event.country].compactMap { $0 }.joined(separator:", ") } }),devices:dimensions(detailed.map(\.device)),browsers:dimensions(detailed.map(\.browser)),operatingSystems:dimensions(detailed.map(\.os)),referrers:dimensions(detailed.map(\.referrer)),pages:dimensions(events.map { $0.path }),campaigns:dimensions(detailed.map(\.campaign)),timezones:dimensions(detailed.map(\.timezone)),recent:try events.prefix(100).map { e in UsageVisit(id:try e.requireID(),date:e.createdAt ?? Date(),source:e.source,kind:e.kind,path:e.path,consented:e.consented,country:e.country,region:e.region,city:e.city,device:e.device,browser:e.browser,os:e.os,version:e.version,language:e.language,timezone:e.timezone,referrer:e.referrer,campaign:e.campaign) })
     }
 }
 

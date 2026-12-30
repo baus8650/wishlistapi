@@ -49,6 +49,21 @@ struct UsageAnalyticsTests {
         #expect(OfflineCountryLookup.shared.country(for: "::ffff:8.8.8.8") == "US")
         #expect(OfflineLocationLookup.shared.location(for: "not-an-ip") == nil)
     }
+    @Test("Retention includes mature cohorts and exact UTC return days only")
+    func retentionCohorts() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        func offset(_ days: Int) -> Date { calendar.date(byAdding: .day, value: days, to: day)! }
+        let result = usageRetention(starts: [offset(0), offset(0), offset(1), offset(8)],
+                                    returns: [offset(7), offset(8), offset(9)],
+                                    day: 7, today: offset(8), calendar: calendar)
+        #expect(result.eligible == 3)
+        #expect(result.returned == 2)
+        let immature = usageRetention(starts: [day], returns: [], day: 30, today: offset(29), calendar: calendar)
+        #expect(immature.eligible == 0 && immature.returned == 0)
+    }
+
     @Test("Administrative metrics require admin access and configured MFA")
     func access() async throws {
         let app = try await Application.make(.testing)
