@@ -192,6 +192,7 @@ public func configure(_ app: Application) async throws {
     app.migrations.add(AddLastAppVersion())
     app.migrations.add(AddLastAppBuild())
     app.migrations.add(CreateGiftBudgets())
+    app.migrations.add(AddTrialDates())
     AnnouncementService.schedule(on: app)
 
     // MARK: Routes

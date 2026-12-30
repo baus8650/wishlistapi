@@ -90,6 +90,10 @@ final class User: Model {
     @Field(key: "has_lifetime_pro")
     var hasLifetimePro: Bool
 
+    @OptionalField(key: "trial_ends_at") var trialEndsAt: Date?
+    @OptionalField(key: "trial_signed_at") var trialSignedAt: Date?
+    var hasProAccess: Bool { hasLifetimePro || (trialEndsAt ?? .distantPast) > Date() }
+
     /// Incremented when all existing sessions must be invalidated.
     @Field(key: "authentication_version")
     var authenticationVersion: Int
@@ -169,6 +173,8 @@ extension User {
         let birthdaySetupCompleted: Bool
         let hasAvatar: Bool
         let isPro: Bool
+        let trialEndsAt: Date?
+        let canStartAppleTrial: Bool
         let createdAt: Date?
         let updatedAt: Date?
     }
@@ -191,7 +197,11 @@ extension User {
             birthdayVisibility: self.birthdayVisibility,
             birthdaySetupCompleted: self.birthdaySetupCompleted,
             hasAvatar: self.avatarData != nil,
-            isPro: self.hasLifetimePro,
+            isPro: self.hasProAccess,
+            trialEndsAt: hasLifetimePro ? nil : trialEndsAt,
+            canStartAppleTrial: !hasLifetimePro && trialEndsAt == nil &&
+                Environment.get("APPLE_PRO_TRIAL_ENABLED") == "true" &&
+                !(Environment.get("APPLE_ROOT_CERTIFICATE_PATHS") ?? "").isEmpty,
             createdAt: self.createdAt,
             updatedAt: self.updatedAt
         )

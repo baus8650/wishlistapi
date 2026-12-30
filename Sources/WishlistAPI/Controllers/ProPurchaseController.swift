@@ -11,6 +11,7 @@ struct ProPurchaseController: RouteCollection {
     /// App Review and TestFlight use Apple’s sandbox, while App Store customers
     /// use production. Both are independently signed by Apple; Xcode and local
     /// StoreKit testing are deliberately not accepted by the public API.
+    static let trialID = "com.bausch.hushful.pro.trial7"
     static let supportedEnvironments: [AppStoreEnvironment] = [.production, .sandbox]
 
     private struct VerificationContext {
@@ -26,6 +27,8 @@ struct ProPurchaseController: RouteCollection {
     func boot(routes: any RoutesBuilder) throws {
         routes.grouped(UserTokenAuthenticator()).grouped(User.guardMiddleware())
             .post("me", "pro", "apple", use: sync)
+        routes.grouped(UserTokenAuthenticator()).grouped(User.guardMiddleware())
+            .post("me", "pro", "trial", use: syncTrial)
         routes.post("pro", "apple", "notifications", use: notification)
     }
 
@@ -64,6 +67,43 @@ struct ProPurchaseController: RouteCollection {
         throw Abort(.badRequest, reason: "Apple could not verify this Hushful Pro purchase.")
     }
 
+    static func trialExpiry(_ transaction: JWSTransactionDecodedPayload, now: Date = Date()) throws -> Date {
+        guard transaction.productId == trialID, transaction.type == .nonConsumable,
+              transaction.appAccountToken != nil, transaction.originalTransactionId?.isEmpty == false,
+              let start = transaction.originalPurchaseDate, let signed = transaction.signedDate,
+              start <= signed, signed <= now.addingTimeInterval(300), start <= now.addingTimeInterval(300)
+        else { throw Abort(.badRequest) }
+        return transaction.revocationDate ?? start.addingTimeInterval(7 * 86400)
+    }
+
+    func syncTrial(req: Request) async throws -> User.Public {
+        let userID = try req.auth.require(User.self).requireID()
+        let signed = try req.content.decode(PurchaseRequest.self).signedTransaction
+        guard signed.utf8.count <= 32000 else { throw Abort(.payloadTooLarge) }
+        for context in try Self.verificationContexts() {
+            guard case .valid(let payload) = await context.verifier.verifyAndDecodeTransaction(signedTransaction: signed) else { continue }
+            guard payload.appAccountToken == userID else { throw Abort(.forbidden) }
+            return try await applyTrial(payload, userID: userID, database: req.db)
+        }
+        throw Abort(.badRequest)
+    }
+
+    private func applyTrial(_ payload: JWSTransactionDecodedPayload, userID: UUID, database: any Database) async throws -> User.Public {
+        let end = try Self.trialExpiry(payload)
+        guard let signed = payload.signedDate else { throw Abort(.badRequest) }
+        return try await database.transaction { db in
+            guard let sql = db as? any SQLDatabase else { throw Abort(.internalServerError) }
+            try await sql.raw("SELECT id FROM users WHERE id = \(bind: userID) FOR UPDATE").run()
+            guard let user = try await User.find(userID, on: db) else { throw Abort(.notFound) }
+            if signed > (user.trialSignedAt ?? .distantPast) {
+                user.trialEndsAt = min(user.trialEndsAt ?? end, end)
+                user.trialSignedAt = signed
+                try await user.save(on: db)
+            }
+            return user.toPublic()
+        }
+    }
+
     private static func decode(
         _ signed: String,
         with context: VerificationContext,
@@ -73,7 +113,11 @@ struct ProPurchaseController: RouteCollection {
         guard case .valid(let transaction) = await context.verifier.verifyAndDecodeTransaction(signedTransaction: signed) else {
             throw Abort(.badRequest, reason: "Apple could not verify this Hushful Pro purchase.")
         }
-        try Self.validatePurchase(transaction, requireAppAccountToken: requireAppAccountToken)
+        if transaction.productId == Self.trialID {
+            _ = try Self.trialExpiry(transaction)
+        } else {
+            try Self.validatePurchase(transaction, requireAppAccountToken: requireAppAccountToken)
+        }
         return VerifiedTransaction(payload: transaction, environment: context.environment)
     }
 
@@ -130,6 +174,10 @@ struct ProPurchaseController: RouteCollection {
         let transaction = try await Self.decode(signed, with: notification.context)
         guard let userID = transaction.payload.appAccountToken,
               try await User.find(userID, on: req.db) != nil else { return .ok }
+        if transaction.payload.productId == Self.trialID {
+            _ = try await applyTrial(transaction.payload, userID: userID, database: req.db)
+            return .ok
+        }
         _ = try await apply(transaction, userID: userID, on: req.db)
         return .ok
     }

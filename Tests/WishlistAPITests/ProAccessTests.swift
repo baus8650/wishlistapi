@@ -52,3 +52,24 @@ struct ProAccessTests {
         #expect(throws: Abort.self) { try ProPurchaseController.validatePurchase(noDate, now: now) }
     }
 }
+
+extension ProAccessTests {
+    @Test("Trial expiry uses the original purchase and cannot grant lifetime access")
+    func trialDates() throws {
+        let now = Date()
+        var tx = JWSTransactionDecodedPayload(originalTransactionId: "123", productId: ProPurchaseController.trialID, type: .nonConsumable, appAccountToken: UUID(), signedDate: now)
+        tx.originalPurchaseDate = now.addingTimeInterval(-86400)
+        let end = try ProPurchaseController.trialExpiry(tx, now: now)
+        #expect(end == now.addingTimeInterval(6 * 86400))
+        #expect(throws: Abort.self) { try ProPurchaseController.validatePurchase(tx) }
+        let user = User(email: "test@example.com", passwordHash: "unused")
+        user.trialEndsAt = end
+        try ProAccessService.requirePro(user)
+        user.trialEndsAt = now.addingTimeInterval(-10)
+        #expect(throws: Abort.self) { try ProAccessService.requirePro(user) }
+        user.hasLifetimePro = true
+        try ProAccessService.requirePro(user)
+        tx.appAccountToken = nil
+        #expect(throws: Abort.self) { try ProPurchaseController.trialExpiry(tx) }
+    }
+}
