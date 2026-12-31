@@ -69,6 +69,10 @@ extension ProAccessTests {
         #expect(throws: Abort.self) { try ProAccessService.requirePro(user) }
         user.hasLifetimePro = true
         try ProAccessService.requirePro(user)
+        tx.revocationDate = now
+        #expect(try ProPurchaseController.trialExpiry(tx, now: now) == now)
+        tx.revocationDate = end.addingTimeInterval(86400)
+        #expect(try ProPurchaseController.trialExpiry(tx, now: now) == end)
         tx.appAccountToken = nil
         #expect(throws: Abort.self) { try ProPurchaseController.trialExpiry(tx) }
     }

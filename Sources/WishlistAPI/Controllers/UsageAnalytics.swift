@@ -42,7 +42,7 @@ let usageFunnelLabels: [String: String] = [
     "purchase_completed": "Verified purchases"
 ]
 
-let usagePaths: Set<String> = ["/", "/features", "/privacy", "/terms", "/support", "/legal", "/account-deletion", "/community-safety", "/press", "/login", "/share", "/reset-password", "/verify-email", "/app", "/app/home", "/app/wishlist", "/app/shared-list", "home", "shared", "people", "activity", "settings"]
+let usagePaths: Set<String> = ["/christmas-wishlist","/birthday-wishlist","/wedding-registry","/baby-shower-registry","/holiday-wishlist","/", "/features", "/privacy", "/terms", "/support", "/legal", "/account-deletion", "/community-safety", "/press", "/login", "/share", "/reset-password", "/verify-email", "/app", "/app/home", "/app/wishlist", "/app/shared-list", "home", "shared", "people", "activity", "settings"]
 
 final class UsageEvent: Model, @unchecked Sendable {
     static let schema = "usage_events"

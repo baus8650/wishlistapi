@@ -73,7 +73,8 @@ struct ProPurchaseController: RouteCollection {
               let start = transaction.originalPurchaseDate, let signed = transaction.signedDate,
               start <= signed, signed <= now.addingTimeInterval(300), start <= now.addingTimeInterval(300)
         else { throw Abort(.badRequest) }
-        return transaction.revocationDate ?? start.addingTimeInterval(7 * 86400)
+        let expires = start.addingTimeInterval(7 * 86400)
+        return min(transaction.revocationDate ?? expires, expires)
     }
 
     func syncTrial(req: Request) async throws -> User.Public {
