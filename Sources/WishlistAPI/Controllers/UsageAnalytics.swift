@@ -6,6 +6,7 @@ import SQLKit
 let usageFunnelKinds: [String] = [
     "wishlist_created", "item_added", "share_link_created", "share_sheet_requested",
     "shared_list_view", "signup_cta_clicked", "pro_viewed", "purchase_started", "purchase_completed",
+    "first_open", "first_claim", "claim_saved", "trial_started",
     "first_list",
     "first_item",
     "first_link",
@@ -24,6 +25,10 @@ let usageFunnelLabels: [String: String] = [
     "share_link_created": "Guest links created", "share_sheet_requested": "Share sheets requested",
     "shared_list_view": "Guest list views", "signup_cta_clicked": "Guest signup clicks",
     "pro_viewed": "Pro screens viewed", "purchase_started": "Purchases started",
+    "first_open": "First opted-in app open",
+    "first_claim": "First tracked claim per installation",
+    "claim_saved": "New gift claims",
+    "trial_started": "Verified trial starts",
     "first_list": "First tracked list per installation",
     "first_item": "First tracked wish per installation",
     "first_link": "First tracked link per installation",

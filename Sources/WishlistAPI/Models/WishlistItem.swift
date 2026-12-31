@@ -11,6 +11,9 @@ import Vapor
 final class WishlistItem: Model, Content {
     static let schema = "wishlist_items"
 
+    @OptionalField(key: "tracked_offer")
+    var trackedOffer: TrackedOffer?
+
     @ID(key: .id)
     var id: UUID?
 
@@ -101,3 +104,20 @@ final class WishlistItem: Model, Content {
 
 // Swift 6 + Fluent models
 extension WishlistItem: @unchecked Sendable {}
+
+struct TrackedOffer: Content, Sendable {
+    let price: Double
+    let currency: String
+    let available: Bool?
+    let checkedAt: Date
+}
+
+struct AddTrackedOffer: AsyncMigration {
+    func prepare(on database: any Database) async throws {
+        try await database.schema(WishlistItem.schema).field("tracked_offer", .json).update()
+    }
+
+    func revert(on database: any Database) async throws {
+        try await database.schema(WishlistItem.schema).deleteField("tracked_offer").update()
+    }
+}

@@ -291,6 +291,9 @@ struct WishlistItemController: RouteCollection {
               try await WishlistPermissionService.canEdit(wishlistID: wishlistID, userID: userId, on: req.db) else { throw Abort(.notFound) }
 
         let body = try req.content.decode(UpdateRequest.self)
+        if (body.url ?? item.url) != item.url || body.itemType == "cash_fund" || (body.currencyCode ?? item.currencyCode) != item.currencyCode {
+            item.trackedOffer = nil
+        }
         if let code = body.currencyCode { item.currencyCode = try CurrencyCode.validated(code) }
         let previousSale = item.activeSalePrice
         let previousOwnerNote = item.ownerNote

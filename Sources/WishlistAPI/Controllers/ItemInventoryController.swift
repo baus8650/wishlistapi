@@ -15,6 +15,8 @@ struct ItemInventoryController: RouteCollection {
     func boot(routes: any RoutesBuilder) throws {
         let items = routes.grouped("items")
         items.get(use: index)
+        items.put(":itemID", "tracked-offer", use: syncOffer)
+        items.delete(":itemID", "tracked-offer", use: syncOffer)
         items.post(use: create)
         items.put(":itemID", use: update)
         items.delete(":itemID", use: delete)
@@ -64,6 +66,41 @@ struct ItemInventoryController: RouteCollection {
         return (item, editable, linked)
     }
 
+    struct OfferRequest: Content {
+        let url: String
+        let offer: TrackedOffer
+    }
+
+    func syncOffer(req: Request) async throws -> HTTPStatus {
+        let user = try req.auth.require(User.self)
+        let owner = try user.requireID()
+        guard let id = req.parameters.get("itemID", as: UUID.self) else { throw Abort(.badRequest) }
+        let deleting = req.method == .DELETE
+        if !deleting { try ProAccessService.requirePro(user) }
+        return try await req.db.transaction { db in
+            try await ItemDeletionNotificationService.lockItem(id, on: db)
+            guard let item = try await WishlistItem.find(id, on: db),
+                  item.$inventoryOwner.id == owner else { throw Abort(.notFound) }
+            if deleting {
+                guard item.trackedOffer != nil else { return .noContent }
+                item.trackedOffer = nil
+            } else {
+                let input = try req.content.decode(OfferRequest.self)
+                let offer = input.offer
+                let code = try CurrencyCode.validated(offer.currency)
+                guard input.url == item.url, item.itemType != "cash_fund",
+                      code == offer.currency, (item.currencyCode ?? code) == code,
+                      offer.price.isFinite, offer.price > 0, offer.price < 1e9,
+                      (-129600...300).contains(offer.checkedAt.timeIntervalSinceNow)
+                else { throw Abort(.unprocessableEntity) }
+                if let old = item.trackedOffer, old.checkedAt >= offer.checkedAt { return .noContent }
+                item.trackedOffer = offer
+            }
+            try await item.update(on: db)
+            return .noContent
+        }
+    }
+
     func create(req: Request) async throws -> WishlistItem {
         try await save(req: req, creating: true)
     }
@@ -107,6 +144,9 @@ struct ItemInventoryController: RouteCollection {
                 ? try await ItemDeletionNotificationService.record(item: item, actorID: userID, reason: .init(), permanentlyDeleted: false, on: db)
                 : []
             let previousSale = item.activeSalePrice
+            if item.url != body.url || type == "cash_fund" || (body.currencyCode ?? item.currencyCode) != item.currencyCode {
+                item.trackedOffer = nil
+            }
             if let code = body.currencyCode { item.currencyCode = try CurrencyCode.validated(code) }
             item.itemType = type
             try controller.applySale(item, price: body.price, salePrice: body.salePrice,
