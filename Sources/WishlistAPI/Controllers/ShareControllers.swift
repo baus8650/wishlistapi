@@ -360,6 +360,7 @@ struct RecipientShareController: RouteCollection {
         let reactions = try await CommentReaction.query(on: req.db)
             .filter(\.$note.$id ~~ states.compactMap(\.id)).all()
         return items.map { item in
+            applySharedPrice(to: item)
             guard let id = item.id else {
                 return ItemWithRecipientInfo(item: item, purchased: false, purchasedByMe: false, purchasedByOthers: false, purchasedQuantity: 0, purchasedQuantityByMe: 0, purchasedByNames: nil, notes: [])
             }
@@ -595,6 +596,7 @@ struct RecipientShareController: RouteCollection {
                 return [RecipientNote(stateID: state.id, note: raw, authorDisplayName: author, updatedAt: state.updatedAt, isMine: true)]
             }()
 
+            applySharedPrice(to: item)
             return ItemWithRecipientInfo(item: item, purchased: purchasedByAnyone, purchasedByMe: purchasedByMe, purchasedByOthers: purchasedQuantity > state.purchasedQuantity, purchasedQuantity: purchasedQuantity, purchasedQuantityByMe: state.purchasedQuantity, purchasedByNames: purchasedByNames, recipientSale: state.recipientSale, notes: notes)
         } else {
             let purchasedQuantity = desiredQuantity ?? 0
@@ -628,19 +630,34 @@ struct RecipientShareController: RouteCollection {
                 on: req.db
             )
 
+            applySharedPrice(to: item)
             return ItemWithRecipientInfo(item: item, purchased: purchasedByAnyone, purchasedByMe: purchased, purchasedByOthers: totalPurchasedQuantity > purchasedQuantity, purchasedQuantity: totalPurchasedQuantity, purchasedQuantityByMe: purchasedQuantity, purchasedByNames: purchasedByNames, recipientSale: newState.recipientSale, notes: notes)
         }
     }
 
+    private func currentSharedOffer(for item: WishlistItem) -> TrackedOffer? {
+        guard item.price == nil, let offer = item.trackedOffer,
+              offer.checkedAt.timeIntervalSinceNow > -129600 else { return nil }
+        return offer
+    }
+
+    // Only decorate the response after database writes are complete.
+    private func applySharedPrice(to item: WishlistItem) {
+        guard let offer = currentSharedOffer(for: item) else { return }
+        item.price = offer.price
+        item.currencyCode = offer.currency
+    }
+
     func claimPriceSnapshot(item: WishlistItem, list: Wishlist, sale: RecipientSale?) -> ItemViewerState.ClaimPrice {
-        var price = item.activeSalePrice ?? item.price
+        let offer = currentSharedOffer(for: item)
+        var price = item.activeSalePrice ?? item.price ?? offer?.price
         if let sale, sale.saleEndsAt.map({ $0 > Date() }) ?? true {
             if let salePrice = sale.salePrice { price = salePrice }
             else if let discount = sale.saleDiscountPercent, let original = item.price {
                 price = (original * (1 - discount / 100) * 100).rounded() / 100
             }
         }
-        return .init(unitPrice: price, currencyCode: item.currencyCode ?? list.currencyCode, claimedAt: Date(), paidUnitPrice: nil)
+        return .init(unitPrice: price, currencyCode: offer?.currency ?? item.currencyCode ?? list.currencyCode, claimedAt: Date(), paidUnitPrice: nil)
     }
 
     func validateRecipientSale(_ sale: RecipientSale, item: WishlistItem, wishlistID: UUID) throws {
