@@ -44,6 +44,7 @@ struct ResetPasswordRequest: Content {
 }
 
 struct GoogleLoginRequest: Content {
+    let displayName: String?
     let idToken: String
     let acceptedTermsVersion: String?
     let ageConfirmed: Bool?
@@ -183,7 +184,7 @@ struct AuthController: RouteCollection {
             throw Abort(.badRequest, reason: "Unable to create account.")
         }
         let email = body.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let displayName = body.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = try requiredDisplayName(body.displayName)
 
         guard body.acceptedTermsVersion == Self.currentTermsVersion else {
             throw Abort(.badRequest, reason: "Accept the Terms of Use and Privacy Policy to create an account.")
@@ -239,7 +240,7 @@ struct AuthController: RouteCollection {
         let user = User(
             email: email,
             passwordHash: hash,
-            displayName: displayName?.isEmpty == false ? displayName : nil
+            displayName: displayName
         )
         user.termsAcceptedAt = Date()
         user.termsVersion = Self.currentTermsVersion
@@ -497,7 +498,7 @@ struct AuthController: RouteCollection {
                 user = User(
                     email: email,
                     passwordHash: try Bcrypt.hash(randomPassword),
-                    displayName: profile.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    displayName: try requiredDisplayName(body.displayName ?? profile.name)
                 )
                 user.emailVerifiedAt = Date()
                 user.termsAcceptedAt = Date()
@@ -666,9 +667,8 @@ struct AuthController: RouteCollection {
                 try AppleSignInValidation.requireRegistrationConsent(
                     termsVersion: body.acceptedTermsVersion, ageConfirmed: body.ageConfirmed
                 )
+                let displayName = try requiredDisplayName(body.fullName)
                 try await consumeAppleNonce(body.nonce, req: req)
-
-                let displayName = try validatedAppleDisplayName(body.fullName)
                 try await AuthRateLimitService.enforceNewAccountCreation(req)
                 user = User(
                     email: email,
@@ -746,16 +746,6 @@ struct AuthController: RouteCollection {
             storedNonce.usedAt = Date()
             try await storedNonce.save(on: database)
         }
-    }
-
-    private func validatedAppleDisplayName(_ rawName: String?) throws -> String? {
-        let name = rawName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard name.count <= 80 else {
-            throw Abort(.badRequest, reason: "Your name must be 80 characters or fewer.")
-        }
-        guard !name.isEmpty else { return nil }
-        try ContentSafetyService.validate(name, field: "display name")
-        return name
     }
 
     private func verifyAdminMFAIfNeeded(user: User, code: String?, req: Request) async throws -> Bool {
@@ -882,4 +872,15 @@ struct AuthController: RouteCollection {
             expiresIn: Self.accessTokenTTLSeconds
         )
     }
+}
+
+
+func requiredDisplayName(_ value: String?) throws -> String {
+    let name = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !name.isEmpty, name.count <= 80,
+          name.unicodeScalars.contains(where: { !$0.properties.isDefaultIgnorableCodePoint && !CharacterSet.controlCharacters.contains($0) }) else {
+        throw Abort(.badRequest, reason: "Display name must be 1–80 characters.")
+    }
+    try ContentSafetyService.validate(name, field: "display name")
+    return name
 }

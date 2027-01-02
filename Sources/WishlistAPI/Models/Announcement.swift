@@ -4,6 +4,7 @@ import Vapor
 final class Announcement: Model, @unchecked Sendable {
     static let schema = "announcements"
     @ID(key: .id) var id: UUID?
+    @OptionalField(key: "reactions_enabled") var reactionsEnabled: Bool?
     @Field(key: "title") var title: String
     @OptionalField(key: "push_body") var pushBody: String?
     @Field(key: "message") var message: String
@@ -23,6 +24,7 @@ final class AnnouncementDelivery: Model, @unchecked Sendable {
     @ID(key: .id) var id: UUID?
     @Parent(key: "announcement_id") var announcement: Announcement
     @Parent(key: "user_id") var user: User
+    @OptionalField(key: "reaction") var reaction: String?
     @Field(key: "processed") var processed: Bool
     @OptionalField(key: "read_at") var readAt: Date?
     @OptionalField(key: "dismissed_at") var dismissedAt: Date?

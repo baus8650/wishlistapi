@@ -6,6 +6,13 @@ import Vapor
 
 @Suite("Announcements", .serialized)
 struct AnnouncementTests {
+    @Test func namesAreRequired() throws {
+        for name in [nil, "", "   \n", "\u{200B}", String(repeating: "x", count: 81)] {
+            #expect(throws: Abort.self) { try requiredDisplayName(name) }
+        }
+        #expect(try requiredDisplayName("  Sam  ") == "Sam")
+    }
+
     @Test func contentValidation() throws {
         let valid = AnnouncementInput(id: UUID(), title: "  Hello  ", message: " News \n")
         let (title, message) = try valid.validated()
@@ -44,6 +51,27 @@ struct AnnouncementTests {
             for user in [admin, recipient, unverified, suspended] { try await user.save(on: app.db) }
             let req = Request(application: app, on: app.eventLoopGroup.next())
             let controller = AnnouncementController()
+            let faq = FAQController()
+            req.auth.login(recipient)
+            #expect(try await faq.list(req: req).canManage == false)
+            try req.content.encode(FAQInput(topic: "Gifts", question: "How?", answer: "Try this."))
+            do {
+                _ = try await faq.save(req: req)
+                Issue.record("Non-admin published a question.")
+            } catch let error as Abort { #expect(error.status == .forbidden) }
+            req.auth.login(admin)
+            req.method = .POST
+            let page = try await faq.save(req: req)
+            let added = try #require(page.items.last)
+            #expect(page.canManage)
+            req.parameters.set("id", to: added.id.uuidString)
+            req.method = .PUT
+            try req.content.encode(FAQInput(topic: "Gifts", question: "How?", answer: "Updated."))
+            _ = try await faq.save(req: req)
+            req.auth.login(recipient)
+            #expect(try await faq.list(req: req).items.first { $0.id == added.id }?.answer == "Updated.")
+            req.auth.login(admin)
+            #expect(try await faq.remove(req: req).items.contains { $0.id == added.id } == false)
             req.auth.login(recipient)
             #expect(try controller.preference(req: req).enabled == true)
             try req.content.encode(AnnouncementPreference(enabled: true))
@@ -124,15 +152,41 @@ struct AnnouncementTests {
             let selectedAudience = try await controller.selectedAudience(req: req)
             #expect(selectedAudience.users == 1)
             #expect(selectedAudience.pushUsers == 0) // This recipient opted out.
-            try req.content.encode(AnnouncementInput(id: targetedID, title: "Just for you", message: "A targeted announcement", userIDs: [recipientID, recipientID]))
+            try req.content.encode(AnnouncementInput(id: targetedID, title: "Just for you", message: "A targeted announcement", reactionsEnabled: true, userIDs: [recipientID, recipientID]))
             let targeted = try await controller.send(req: req)
             #expect(targeted.recipientCount == 1)
             #expect(targeted.audience == "selected")
             #expect(try await controller.send(req: req).id == targeted.id)
             #expect(try await AnnouncementDelivery.query(on: app.db).filter(\.$announcement.$id == targetedID).count() == 1)
             #expect(try await controller.cards(req: req).contains { $0.id == targetedID } == false)
+            req.parameters.set("announcementID", to: targetedID.uuidString)
+            try req.content.encode(AnnouncementReaction(emoji: "👍"))
+            do {
+                _ = try await controller.react(req: req)
+                Issue.record("An account outside the audience reacted.")
+            } catch let error as Abort { #expect(error.status == .notFound) }
             req.auth.login(recipient)
             #expect(try await controller.cards(req: req).contains { $0.id == targetedID })
+            let reaction = try await controller.react(req: req)
+            #expect(reaction.mine == "👍")
+            #expect(reaction.counts["👍"] == 1)
+            try req.content.encode(AnnouncementReaction(emoji: "🎉"))
+            let changed = try await controller.react(req: req)
+            #expect(changed.counts == ["🎉": 1])
+            #expect(try await controller.archive(req: req).items.first { $0.id == targetedID }?.reactions?.mine == "🎉")
+            try req.content.encode(AnnouncementReaction(emoji: nil))
+            #expect(try await controller.react(req: req).counts.isEmpty)
+            try req.content.encode(AnnouncementReaction(emoji: "invalid"))
+            do {
+                _ = try await controller.react(req: req)
+                Issue.record("An unsupported reaction was accepted.")
+            } catch let error as Abort { #expect(error.status == .badRequest) }
+            req.parameters.set("announcementID", to: id.uuidString)
+            try req.content.encode(AnnouncementReaction(emoji: "👍"))
+            do {
+                _ = try await controller.react(req: req)
+                Issue.record("Reactions were allowed on a disabled announcement.")
+            } catch let error as Abort { #expect(error.status == .forbidden) }
             req.auth.login(admin)
             try await AnnouncementService.process(on: app.db, client: app.client, logger: app.logger)
             #expect(try await ActivityNotification.query(on: app.db).filter(\.$user.$id == recipientID).filter(\.$title == "Just for you").count() == 1)

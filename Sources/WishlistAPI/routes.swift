@@ -89,9 +89,7 @@ func routes(_ app: Application) throws {
         let user = try req.auth.require(User.self)
         let body = try req.content.decode(UpdateProfileRequest.self)
         if let requestedName = body.displayName {
-            let displayName = requestedName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !displayName.isEmpty, displayName.count <= 80 else { throw Abort(.badRequest, reason: "Display name must be 1–80 characters.") }
-            try ContentSafetyService.validate(displayName, field: "display name")
+            let displayName = try requiredDisplayName(requestedName)
             user.displayName = displayName
             user.displayNameSearch = displayName.lowercased()
         }
@@ -158,6 +156,7 @@ func routes(_ app: Application) throws {
     try protected.register(collection: AccountAvatarController())
     try protected.register(collection: ActivityController())
     try protected.register(collection: AnnouncementController())
+    try protected.register(collection: FAQController())
     try protected.register(collection: PushDeviceController())
     try protected.register(collection: FriendProfileController())
     try protected.register(collection: ProfileDetailsController())

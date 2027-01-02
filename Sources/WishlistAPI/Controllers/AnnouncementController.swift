@@ -6,6 +6,7 @@ struct AnnouncementInput: Content {
     let id: UUID
     let title: String
     let message: String
+    var reactionsEnabled: Bool? = nil
     var pushBody: String? = nil
     var userIDs: [UUID]? = nil
 
@@ -27,7 +28,17 @@ struct AnnouncementInput: Content {
     }
 }
 
+struct AnnouncementReaction: Content {
+    let emoji: String?
+}
+
+struct AnnouncementReactions: Content {
+    let mine: String?
+    let counts: [String: Int]
+}
+
 struct AnnouncementResponse: Content {
+    let reactions: AnnouncementReactions?
     let id: UUID
     let title: String
     let message: String
@@ -39,6 +50,7 @@ struct AnnouncementResponse: Content {
 }
 
 struct AnnouncementCard: Content {
+    let reactions: AnnouncementReactions?
     let id: UUID
     let title: String
     let message: String
@@ -46,6 +58,7 @@ struct AnnouncementCard: Content {
 }
 
 struct AnnouncementArchiveItem: Content {
+    let reactions: AnnouncementReactions?
     let id: UUID
     let title: String
     let message: String
@@ -67,6 +80,7 @@ struct AnnouncementController: RouteCollection {
         routes.get("announcements", use: cards)
         routes.get("announcements", "history", use: archive)
         routes.post("announcements", ":announcementID", "read", use: read)
+        routes.put("announcements", ":announcementID", "reaction", use: react)
         routes.post("announcements", ":announcementID", "dismiss", use: dismiss)
         routes.get("me", "announcement-preference", use: preference)
         routes.put("me", "announcement-preference", use: updatePreference)
@@ -76,6 +90,49 @@ struct AnnouncementController: RouteCollection {
         routes.post("admin", "announcements", "test", use: test)
         routes.post("admin", "announcements", use: send)
     }
+    private func counts(for ids: [UUID], db: any Database) async throws -> [UUID: [String: Int]] {
+        guard !ids.isEmpty else { return [:] }
+        guard let sql = db as? any SQLDatabase else { throw Abort(.internalServerError) }
+        let rows = try await sql.select().column("announcement_id").column("reaction")
+            .column(SQLFunction("COUNT", args: SQLLiteral.all), as: "total")
+            .from(AnnouncementDelivery.schema)
+            .where("announcement_id", .in, ids)
+            .where("reaction", .isNot, SQLLiteral.null)
+            .groupBy("announcement_id").groupBy("reaction").all()
+        var result: [UUID: [String: Int]] = [:]
+        for row in rows {
+            let id = try row.decode(column: "announcement_id", as: UUID.self)
+            let emoji = try row.decode(column: "reaction", as: String.self)
+            result[id, default: [:]][emoji] = try row.decode(column: "total", as: Int.self)
+        }
+        return result
+    }
+
+    private func summaries(_ deliveries: [AnnouncementDelivery], db: any Database) async throws -> [UUID: AnnouncementReactions] {
+        let enabled = deliveries.filter { $0.announcement.reactionsEnabled == true }
+        let totals = try await counts(for: enabled.map { $0.$announcement.id }, db: db)
+        return Dictionary(uniqueKeysWithValues: enabled.map {
+            let id = $0.$announcement.id
+            return (id, AnnouncementReactions(mine: $0.reaction, counts: totals[id] ?? [:]))
+        })
+    }
+
+    func react(req: Request) async throws -> AnnouncementReactions {
+        let userID = try req.auth.require(User.self).requireID()
+        guard let id = req.parameters.get("announcementID", as: UUID.self),
+              let delivery = try await AnnouncementDelivery.query(on: req.db)
+                .filter(\.$user.$id == userID).filter(\.$announcement.$id == id)
+                .with(\.$announcement).first() else { throw Abort(.notFound) }
+        guard delivery.announcement.reactionsEnabled == true else { throw Abort(.forbidden) }
+        let input = try req.content.decode(AnnouncementReaction.self)
+        if let emoji = input.emoji, !["❤️", "👍", "🎉", "👏"].contains(emoji) {
+            throw Abort(.badRequest, reason: "Choose a supported reaction.")
+        }
+        delivery.reaction = input.emoji
+        try await delivery.update(on: req.db)
+        return .init(mine: delivery.reaction, counts: try await counts(for: [id], db: req.db)[id] ?? [:])
+    }
+
     func archive(req: Request) async throws -> AnnouncementArchivePage {
         let userID = try req.auth.require(User.self).requireID()
         let page = min(max(req.query[Int.self, at: "page"] ?? 1, 1), 100000)
@@ -89,8 +146,9 @@ struct AnnouncementController: RouteCollection {
         if hasMore { deliveries.removeLast() }
         let unread = try await AnnouncementDelivery.query(on: req.db)
             .filter(\.$user.$id == userID).filter(\.$readAt == nil).count()
+        let reactions = try await summaries(deliveries, db: req.db)
         return try .init(items: deliveries.map {
-            .init(id: try $0.announcement.requireID(), title: $0.announcement.title, message: $0.announcement.message,
+            .init(reactions: reactions[$0.$announcement.id], id: try $0.announcement.requireID(), title: $0.announcement.title, message: $0.announcement.message,
                   createdAt: $0.announcement.createdAt, readAt: $0.readAt)
         }, nextPage: hasMore ? page + 1 : nil, unreadCount: unread)
     }
@@ -110,9 +168,10 @@ struct AnnouncementController: RouteCollection {
             .join(Announcement.self, on: \AnnouncementDelivery.$announcement.$id == \Announcement.$id)
             .sort(Announcement.self, \.$createdAt, .descending)
             .with(\.$announcement).limit(50).all()
+        let reactions = try await summaries(deliveries, db: req.db)
         return try deliveries.map { delivery in
             let item = delivery.announcement
-            return AnnouncementCard(id: try item.requireID(), title: item.title, message: item.message, createdAt: item.createdAt)
+            return AnnouncementCard(reactions: reactions[delivery.$announcement.id], id: try item.requireID(), title: item.title, message: item.message, createdAt: item.createdAt)
         }
     }
     func dismiss(req: Request) async throws -> HTTPStatus {
@@ -137,16 +196,24 @@ struct AnnouncementController: RouteCollection {
         try await user.save(on: req.db)
         return body
     }
-    func response(_ item: Announcement, db: any Database) async throws -> AnnouncementResponse {
+    func response(_ item: Announcement, db: any Database, totals: [UUID: [String: Int]]? = nil) async throws -> AnnouncementResponse {
         let id = try item.requireID()
         let pending = try await AnnouncementDelivery.query(on: db).filter(\.$announcement.$id == id).filter(\.$processed == false).count()
-        return .init(id: id, title: item.title, message: item.message, recipientCount: item.recipientCount, pushBody: item.pushBody ?? item.message, pendingCount: pending, audience: item.recipientIDs == nil ? "everyone" : "selected", createdAt: item.createdAt)
+        var reactions: AnnouncementReactions?
+        if item.reactionsEnabled == true {
+            let values: [UUID: [String: Int]]
+            if let totals { values = totals } else { values = try await counts(for: [id], db: db) }
+            reactions = .init(mine: nil, counts: values[id] ?? [:])
+        }
+        return .init(reactions: reactions, id: id, title: item.title, message: item.message, recipientCount: item.recipientCount, pushBody: item.pushBody ?? item.message, pendingCount: pending, audience: item.recipientIDs == nil ? "everyone" : "selected", createdAt: item.createdAt)
     }
     func list(req: Request) async throws -> [AnnouncementResponse] {
         _ = try AdminAccessService.require(req)
         var result: [AnnouncementResponse] = []
-        for item in try await Announcement.query(on: req.db).sort(\.$createdAt, .descending).limit(100).all() {
-            result.append(try await response(item, db: req.db))
+        let items = try await Announcement.query(on: req.db).sort(\.$createdAt, .descending).limit(100).all()
+        let totals = try await counts(for: items.filter { $0.reactionsEnabled == true }.map { try $0.requireID() }, db: req.db)
+        for item in items {
+            result.append(try await response(item, db: req.db, totals: totals))
         }
         return result
     }
@@ -190,6 +257,7 @@ struct AnnouncementController: RouteCollection {
             let previewID = UUID()
             let previewTitle = "[Test] " + title
             let preview = Announcement(id: previewID, title: previewTitle, message: message, adminID: id, recipientCount: 1, recipientIDs: [id], pushBody: pushBody)
+            preview.reactionsEnabled = input.reactionsEnabled
             try await preview.create(on: db)
             let delivery = AnnouncementDelivery(announcementID: previewID, userID: id)
             delivery.processed = true
@@ -213,6 +281,7 @@ struct AnnouncementController: RouteCollection {
             try await sql.raw("SELECT pg_advisory_xact_lock(hashtext(\(bind: input.id.uuidString)))").run()
             if let existing = try await Announcement.find(input.id, on: db) {
                 guard existing.title == title, existing.message == message, (existing.pushBody ?? existing.message) == pushBody, existing.$admin.id == adminID,
+                      (existing.reactionsEnabled == true) == (input.reactionsEnabled == true),
                       existing.recipientIDs.map(Set.init) == input.userIDs.map(Set.init) else {
                     throw Abort(.conflict, reason: "This announcement ID has already been used.")
                 }
@@ -220,6 +289,7 @@ struct AnnouncementController: RouteCollection {
             }
             let users = try await eligibleUsers(userIDs: input.userIDs, db: db)
             let item = Announcement(id: input.id, title: title, message: message, adminID: adminID, recipientCount: users.count, recipientIDs: input.userIDs.map { Array(Set($0)) }, pushBody: pushBody)
+            item.reactionsEnabled = input.reactionsEnabled
             try await item.create(on: db)
             for user in users {
                 try await AnnouncementDelivery(announcementID: input.id, userID: try user.requireID()).create(on: db)
